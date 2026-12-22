@@ -1,4 +1,3 @@
-
 'use strict';
 /* SafetyAlert - aplicación (sin dependencias, sin compilar) */
 (function () {
@@ -441,7 +440,9 @@
         return `<form data-form="informe" class="card informe-form noprint">
           <label style="margin-top:0">¿Qué informe necesitas?</label>
           <select name="informe" id="inf-tipo"><option value="inventario">Inventario y estado de equipos de emergencia</option><option value="reportes">Reportes de equipos (incompletos, con problema, no disponibles)</option><option value="alertas">Alertas y simulacros realizados</option></select>
-          <div data-para="inventario reportes"><label>Tipo de equipo de emergencia</label>${chk}</div>
+          <div data-para="inventario reportes"><label>Tipo de equipo de emergencia</label>${chk}
+            <div class="row"><div class="grow"><label>Unidad</label><select name="unidadId" id="inf-unidad">${opts(activos(S.cat.unidades), (u) => u.id, (u) => u.nombre, '', 'Todas las unidades')}</select></div>
+            <div class="grow"><label>Departamento</label><select name="deptoId" id="inf-depto">${optsDeptos('', '')}</select></div></div></div>
           <div data-para="inventario"><label>Estado</label><select name="estado"><option value="">Todos</option><option value="Operativo">Operativo</option><option value="Incompleto">Incompleto</option><option value="ConProblema">Con problema</option><option value="NoDisponible">No disponible</option></select>
             <label>Vencimiento</label><select name="venc"><option value="">Todos</option><option value="vencidos">Solo vencidos</option><option value="30">Vencidos o que vencen en 30 días</option><option value="90">Vencidos o que vencen en 90 días</option></select>
             <label>Área</label><select name="areaId">${opts(activos(S.cat.areas), (a) => a.id, (a) => rutaArea(a.id), '', 'Todas las áreas')}</select>
@@ -617,6 +618,7 @@
       if (!f.inactivos.checked) l = l.filter((e) => e.activo);
       if (f.estado.value) l = l.filter((e) => e.estado === f.estado.value);
       if (f.areaId.value) l = l.filter((e) => (subs[e.subareaId] || {}).areaId === f.areaId.value);
+      l = l.filter((e) => enUnidad(e.subareaId, f.unidadId.value, f.deptoId.value));
       if (f.venc.value) { const lim = f.venc.value === 'vencidos' ? -1 : Number(f.venc.value); l = l.filter((e) => { const d = diasPara(e.fechaVencimiento); return d !== null && d <= (lim === -1 ? -1 : lim); }); }
       l.sort((a, b) => a.tipo.localeCompare(b.tipo) || a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
       const insp = f.inspeccion.checked;
@@ -628,15 +630,19 @@
       });
       const porTipo = {}; l.forEach((e) => { porTipo[e.tipo] = (porTipo[e.tipo] || 0) + 1; });
       const sinOp = l.filter((e) => e.estado !== 'Operativo').length, venc = l.filter((e) => { const d = diasPara(e.fechaVencimiento); return d !== null && d < 0; }).length;
-      const filtros = [nomTipos(tipos), f.estado.value ? 'Estado: ' + estTxt(f.estado.value) : '', f.venc.value ? 'Vencimiento: ' + f.venc.selectedOptions[0].textContent : '', f.areaId.value ? 'Área: ' + rutaArea(f.areaId.value) : ''];
+      const filtros = [nomTipos(tipos)].concat(txtUnidad(f), [f.estado.value ? 'Estado: ' + estTxt(f.estado.value) : '', f.venc.value ? 'Vencimiento: ' + f.venc.selectedOptions[0].textContent : '', f.areaId.value ? 'Área: ' + rutaArea(f.areaId.value) : '']);
       out.innerHTML = informeMarco('Inventario y estado de equipos de emergencia', filtros, resumen([['equipos', l.length], ['no operativos', sinOp], ['vencidos', venc]].concat(Object.keys(porTipo).map((k) => [k, porTipo[k]]))) + (l.length ? tabla(cols, filas) : '<div class="vacio">No hay equipos con esos filtros</div>'));
     } else if (kind === 'reportes') {
       const r = await api('reportesLista', { estado: f.estadoRep.value || undefined, desde: f.desde.value, hasta: f.hasta.value, informe: true });
-      const l = r.reportes.filter((x) => tipos.includes(x.tipoId));
+      let l = r.reportes.filter((x) => tipos.includes(x.tipoId));
+      if (f.unidadId.value || f.deptoId.value) {
+        const sub = {}; (await api('equipos')).equipos.forEach((e) => { sub[e.id] = e.subareaId; });
+        l = l.filter((x) => enUnidad(sub[x.equipoId], f.unidadId.value, f.deptoId.value));
+      }
       const filas = l.map((x) => [esc(fechaCorta(x.fecha)), `<b>${esc(x.codigo)}</b><br>${esc(x.tipo)}`, esc(x.ubicacion || '—'), esc(estTxt(x.problema)), esc(x.detalle).replace(/\n/g, '<br>'), esc(x.reportadoPorNombre), esc(x.estado) + (x.estado === 'Resuelto' ? `<br>${esc(x.resueltoPorNombre)}<br>${esc(fechaCorta(x.resueltoEn))}` : '')]);
       const ab = l.filter((x) => x.estado === 'Abierto').length;
       const porProb = {}; l.forEach((x) => { porProb[estTxt(x.problema)] = (porProb[estTxt(x.problema)] || 0) + 1; });
-      out.innerHTML = informeMarco('Reportes de equipos de emergencia', [nomTipos(tipos), periodo, f.estadoRep.value ? 'Estado: ' + f.estadoRep.value : ''], resumen([['reportes', l.length], ['abiertos', ab], ['resueltos', l.length - ab]].concat(Object.keys(porProb).map((k) => [k, porProb[k]]))) + (l.length ? tabla(['Fecha', 'Equipo', 'Ubicación', 'Problema', 'Detalle', 'Reportó', 'Estado'], filas) : '<div class="vacio">No hay reportes con esos filtros</div>'));
+      out.innerHTML = informeMarco('Reportes de equipos de emergencia', [nomTipos(tipos)].concat(txtUnidad(f), [periodo, f.estadoRep.value ? 'Estado: ' + f.estadoRep.value : '']), resumen([['reportes', l.length], ['abiertos', ab], ['resueltos', l.length - ab]].concat(Object.keys(porProb).map((k) => [k, porProb[k]]))) + (l.length ? tabla(['Fecha', 'Equipo', 'Ubicación', 'Problema', 'Detalle', 'Reportó', 'Estado'], filas) : '<div class="vacio">No hay reportes con esos filtros</div>'));
     } else {
       const r = await api('informeAlertas', { desde: f.desde.value, hasta: f.hasta.value, tipo: f.tipoAlerta.value || undefined });
       const l = r.alertas;
@@ -741,6 +747,16 @@
 
   // ---------- equipos: lista filtrada ----------
   function diasPara(f) { if (!f) return null; return Math.round((new Date(f + 'T12:00:00') - new Date()) / 86400000); }
+  function optsDeptos(unidadId, sel) {
+    const l = activos(S.cat.deptos).filter((d) => !unidadId || d.unidadId === unidadId);
+    return opts(l, (d) => d.id, (d) => (unidadId ? d.nombre : rutaDepto(d.id)), sel, 'Todos los departamentos');
+  }
+  const enUnidad = (subareaId, unidadId, deptoId) => {
+    if (!unidadId && !deptoId) return true;
+    const sa = idx(S.cat.subareas)[subareaId], ar = sa && idx(S.cat.areas)[sa.areaId], dp = ar && idx(S.cat.deptos)[ar.deptoId];
+    return !!dp && (!deptoId || dp.id === deptoId) && (!unidadId || dp.unidadId === unidadId);
+  };
+  const txtUnidad = (f) => [f.unidadId.value ? 'Unidad: ' + (idx(S.cat.unidades)[f.unidadId.value] || {}).nombre : '', f.deptoId.value ? 'Departamento: ' + (idx(S.cat.deptos)[f.deptoId.value] || {}).nombre : ''];
   function optsDeptosEq() {
     const l = activos(S.cat.deptos).filter((d) => !S.fEq.unidad || d.unidadId === S.fEq.unidad);
     return opts(l, (d) => d.id, (d) => (S.fEq.unidad ? d.nombre : rutaDepto(d.id)), S.fEq.depto, 'Todos');
@@ -858,6 +874,8 @@
   document.addEventListener('change', async (e) => {
     const t = e.target;
     if (t.id === 'inf-tipo') aplicaCamposInforme();
+    if (t.id === 'inf-unidad') { const ds = $('#inf-depto'); if (ds) ds.innerHTML = optsDeptos(t.value, ''); }
+    if (t.id === 'inf-depto' && t.value && !$('#inf-unidad').value) { const dp = idx(S.cat.deptos)[t.value]; if (dp) { $('#inf-unidad').value = dp.unidadId; t.innerHTML = optsDeptos(dp.unidadId, t.value); } }
     if (['fe-tipo', 'fe-estado', 'fe-unidad', 'fe-depto'].includes(t.id)) {
       const F = S.fEq;
       if (t.id === 'fe-tipo') F.tipo = t.value;
