@@ -1,5 +1,5 @@
 'use strict';
-/* Safety Alert - aplicación) */
+/* SafetyAlert - aplicación (sin dependencias, sin compilar) */
 (function () {
   const CFG = globalThis.SA_CONFIG;
   const FB = 'https://www.gstatic.com/firebasejs/10.14.1';
@@ -26,7 +26,7 @@
   // ---------- estado ----------
   const S = {
     token: ls.get('sa_token'), perfil: null, cat: null, view: 'inicio', params: {}, stack: [], rt: 0,
-    alertas: [], descartadas: new Set(), overlayId: null, firma: '', equipos: null, fEq: { f: 'todos', q: '' },
+    alertas: [], pendientes: [], pendVistos: new Set(), descartadas: new Set(), overlayId: null, firma: '', equipos: null, fEq: { f: 'todos', q: '' },
     pushListo: false, alertaUrl: new URLSearchParams(location.search).get('alerta')
   };
   const rol = () => (S.perfil ? S.perfil.rol : '');
@@ -123,7 +123,12 @@
   async function chequear() {
     if (!S.token || !S.perfil || S.perfil.debeCambiarClave) return null;
     const p = await api('pulso');
-    S.alertas = p.alertas;
+    S.alertas = p.alertas; S.pendientes = p.pendientes || [];
+    if (esGestion()) {
+      const nuevas = S.pendientes.filter((a) => a.estado === 'Pendiente' && !S.pendVistos.has(a.id));
+      nuevas.forEach((a) => S.pendVistos.add(a.id));
+      if (nuevas.length) toast('🔔 Hay una alerta pendiente de aprobación');
+    }
     const pend = p.alertas.find((a) => !a.miRespuesta && !S.descartadas.has(a.id));
     if (pend) mostrarAlerta(pend);
     else if (S.overlayId && !p.alertas.some((a) => a.id === S.overlayId && !a.miRespuesta)) cerrarOverlay();
@@ -132,7 +137,7 @@
       history.replaceState(null, '', location.pathname);
       if (!p.alertas.some((a) => a.id === id)) toast('Esa alerta ya no está activa');
     }
-    const firma = p.alertas.map((a) => a.id + a.miRespuesta).join('|');
+    const firma = p.alertas.map((a) => a.id + a.miRespuesta).join('|') + '#' + S.pendientes.map((a) => a.id + a.estado).join('|');
     if (firma !== S.firma) { S.firma = firma; if (S.view === 'inicio') render(); }
     return p;
   }
@@ -190,8 +195,9 @@
   const RAICES = ['inicio', 'alertas', 'equipos', 'gestion', 'perfil'];
 
   function tabsDe() {
-    const t = [{ id: 'inicio', ic: '🏠', n: 'Inicio' }, { id: 'alertas', ic: '🔔', n: 'Alertas' }, { id: 'equipos', ic: '🧯', n: 'Equipos' }];
-    if (esSup()) t.push({ id: 'gestion', ic: '⚙️', n: 'Gestión' });
+    const t = [{ id: 'inicio', ic: '🏠', n: 'Inicio' }, { id: 'alertas', ic: '🔔', n: 'Alertas' }];
+    if (esGestion()) t.push({ id: 'equipos', ic: '🧯', n: 'Equipos' });
+    t.push({ id: 'gestion', ic: '⚙️', n: 'Gestión' });
     t.push({ id: 'perfil', ic: '👤', n: 'Perfil' });
     return t;
   }
@@ -199,7 +205,7 @@
     const raiz = RAICES.includes(S.view);
     const pill = S.perfil ? `<span class="pill">${S.perfil.disponiblePlanta ? '🟢 En planta' : '⚪ Fuera'}</span>` : '';
     return `<div class="top">${conBack && !raiz ? '<button class="back" data-act="atras" aria-label="Atrás">‹</button>' : ''}<h1>${esc(titulo)}</h1>${pill}</div>
-      <main id="main" class="${S.view === 'dashboard' ? 'ancha' : ''}">${main}</main>
+      <main id="main"${S.view === 'dashboard' ? ' class="ancha"' : ''}>${main}</main>
       <nav class="nav">${tabsDe().map((t) => `<button data-act="tab" data-v="${t.id}" class="${(S.view === t.id || S.padre === t.id) ? 'on' : ''}"><span class="ic">${t.ic}</span>${t.n}</button>`).join('')}</nav>`;
   }
 
@@ -223,80 +229,13 @@
     }
   }
 
-  // ---------- gráficas (SVG propio, sin librerías) ----------
-  const COL = { emer: '#b71c1c', sim: '#2a78d6', asiste: '#2e7d32', fuera: '#2a78d6', sin: '#c98500', op: '#2e7d32', inc: '#c98500', prob: '#b71c1c', nodisp: '#6250d6', azul: '#2a78d6' };
-  const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  const trunc = (t, n) => (String(t).length > n ? String(t).slice(0, n - 1) + '…' : String(t));
-  const mesTxt = (k) => MESES[Number(k.slice(5, 7)) - 1] + ' ' + k.slice(2, 4);
-  const fCorta = (f) => new Date(f).toLocaleDateString('es-HN', { day: '2-digit', month: 'short' });
-  function fmtSeg(s) {
-    if (s === null || s === undefined) return '—';
-    s = Math.round(s);
-    if (s < 60) return s + ' s';
-    if (s < 3600) return Math.floor(s / 60) + ' min ' + (s % 60) + ' s';
-    return Math.floor(s / 3600) + ' h ' + Math.floor((s % 3600) / 60) + ' min';
-  }
-  const leyenda = (items) => `<div class="leyenda">${items.map((i) => `<span><i style="background:${i.c}"></i>${esc(i.n)}</span>`).join('')}</div>`;
-  const tablaDatos = (cols, filas) => `<details class="tabla-datos"><summary>Ver datos en tabla</summary><div class="tw"><table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${filas.map((f) => `<tr>${f.map((x) => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
-
-  // Barras horizontales (apiladas si una fila trae varios segmentos)
-  function barrasH(filas, o) {
-    o = o || {};
-    const W = 640, Lw = o.lw || 150, Rw = o.total ? 46 : 12, bh = 22, gap = 10, top = 4, pw = W - Lw - Rw;
-    const max = o.max || Math.max(1, ...filas.map((f) => f.segs.reduce((s, x) => s + x.v, 0)));
-    const H = top + filas.length * (bh + gap);
-    let g = '';
-    filas.forEach((f, i) => {
-      const y = top + i * (bh + gap); let x = Lw;
-      g += `<text class="gtxt" x="${Lw - 8}" y="${y + bh / 2 + 4}" text-anchor="end">${esc(trunc(f.label, o.cut || 24))}</text>`;
-      f.segs.forEach((sg) => {
-        if (!(sg.v > 0)) return;
-        const w = (sg.v / max) * pw;
-        g += `<g><title>${esc(f.label + ' · ' + sg.n + ': ' + sg.v)}</title><rect x="${x}" y="${y}" width="${w}" height="${bh}" rx="3" fill="${sg.c}" stroke="#fff" stroke-width="2"/>`;
-        if (w >= 24) g += `<text x="${x + w / 2}" y="${y + bh / 2 + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="${sg.c === COL.sin ? '#1d1b1a' : '#fff'}">${sg.v}</text>`;
-        g += '</g>'; x += w;
-      });
-      if (o.total) g += `<text class="gtxt" x="${x + 6}" y="${y + bh / 2 + 4}" font-weight="700">${f.segs.reduce((s, z) => s + z.v, 0)}</text>`;
-    });
-    return `<svg viewBox="0 0 ${W} ${H}" class="svgg" role="img" aria-label="${esc(o.aria || '')}">${g}</svg>`;
-  }
-
-  // Columnas agrupadas por mes: emergencias y simulacros
-  function columnasMes(meses) {
-    const W = 640, H = 250, L = 34, R = 8, T = 16, B = 34, pw = W - L - R, ph = H - T - B;
-    const max = Math.max(1, ...meses.map((m) => Math.max(m.emergencias, m.simulacros)));
-    const tope = Math.max(4, Math.ceil(max / 4) * 4);
-    const gw = pw / meses.length, bw = Math.min(26, (gw - 10) / 2);
-    let g = '';
-    for (let i = 0; i <= 4; i++) {
-      const y = T + ph - (ph * i) / 4;
-      g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="#e2dcd6" stroke-width="1"/><text class="gmut" x="${L - 6}" y="${y + 4}" text-anchor="end">${(tope * i) / 4}</text>`;
-    }
-    meses.forEach((m, i) => {
-      const cx = L + i * gw + gw / 2;
-      [[m.emergencias, COL.emer, 'Emergencias', cx - bw - 1], [m.simulacros, COL.sim, 'Simulacros', cx + 1]].forEach(([v, c, n, x]) => {
-        const h = (v / tope) * ph, y = T + ph - h;
-        if (v > 0) {
-          g += `<g><title>${esc(mesTxt(m.mes) + ' · ' + n + ': ' + v)}</title><rect x="${x}" y="${y}" width="${bw}" height="${h}" rx="3" fill="${c}"/></g>`;
-          if (meses.length <= 8) g += `<text class="gtxt" x="${x + bw / 2}" y="${y - 4}" text-anchor="middle" font-size="12" font-weight="700">${v}</text>`;
-        }
-      });
-      g += `<text class="gmut" x="${cx}" y="${H - 12}" text-anchor="middle">${esc(mesTxt(m.mes))}</text>`;
-    });
-    g += `<line x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}" stroke="#8a8580" stroke-width="1"/>`;
-    return `<svg viewBox="0 0 ${W} ${H}" class="svgg" role="img" aria-label="Alertas por mes, emergencias y simulacros">${g}</svg>`;
-  }
-
-  const kpi = (n, t, sub) => `<div class="kpi"><div class="n">${esc(n)}</div><div class="t">${esc(t)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}</div>`;
-  const grafica = (titulo, cuerpo, extra) => `<div class="card graf ${extra || ''}"><h3>${esc(titulo)}</h3>${cuerpo}</div>`;
-
   // ---------- vistas ----------
   function loginHtml() {
     const msg = S.mensajeLogin ? `<div class="err">${esc(S.mensajeLogin)}</div>` : '';
     const instalar = !standalone() && plataforma() === 'iOS'
-      ? '<div class="info"><b>iPhone:</b> para recibir alertas toca <b>Compartir</b> (□↑) y luego <b>Añadir a pantalla de inicio</b>. Abre Safety Alert desde ese icono.</div>'
+      ? '<div class="info"><b>iPhone:</b> para recibir alertas toca <b>Compartir</b> (□↑) y luego <b>Añadir a pantalla de inicio</b>. Abre SafetyAlert desde ese icono.</div>'
       : (!standalone() ? '<div class="info">Para mejor funcionamiento instala la app: menú del navegador (⋮) → <b>Instalar aplicación</b>.</div>' : '');
-    return `<div class="login"><img class="logo" src="icons/icon-192.png" alt=""><h1>Safety Alert</h1><p class="muted">${esc(CFG.empresa || '')}</p>
+    return `<div class="login"><img class="logo" src="icons/icon-192.png" alt=""><h1>SafetyAlert</h1><p class="muted">${esc(CFG.empresa || '')}</p>
       <form data-form="login"><label>Usuario</label><input name="usuario" autocapitalize="none" autocomplete="username" required>
       <label>Contraseña</label><input name="clave" type="password" autocomplete="current-password" required>
       <div id="msg">${msg}</div><button class="btn full" style="margin-top:16px">Entrar</button></form>${instalar}</div>`;
@@ -324,9 +263,26 @@
     </div>`;
   };
 
+  const tarjetaPendiente = (a) => {
+    const sim = a.tipo === 'Simulacro';
+    if (a.estado === 'Rechazada') {
+      return `<div class="card"><div class="row wrap"><span class="badge rojo">RECHAZADA</span><span class="badge ${sim ? 'naranja' : 'rojo'}">${esc(a.tipo.toUpperCase())}</span></div>
+        <h3 style="margin-top:8px">${esc(a.subtipo)}</h3><div class="small">${a.motivoRechazo ? 'Motivo: ' + esc(a.motivoRechazo) : 'Sin motivo indicado'}</div><div class="muted small">No se avisó al personal.</div></div>`;
+    }
+    const min = Math.max(0, Math.round((Date.now() - new Date(a.fecha).getTime()) / 60000));
+    return `<div class="card" style="border:2px solid ${min > 15 ? 'var(--rojo)' : 'var(--amarillo)'}">
+      <div class="row wrap"><span class="badge amar">⏳ PENDIENTE DE APROBACIÓN</span><span class="badge ${sim ? 'naranja' : 'rojo'}">${esc(a.tipo.toUpperCase())}</span><span class="badge ${min > 15 ? 'rojo' : ''}">Hace ${min} min</span></div>
+      <h3 style="margin-top:8px">${esc(a.subtipo)}</h3>
+      ${a.ubicacion ? `<div class="small">📍 ${esc(a.ubicacion)}</div>` : ''}${a.mensaje ? `<div>${esc(a.mensaje)}</div>` : ''}
+      <div class="muted small">Creada por ${esc(a.creadaPorNombre)}</div>
+      ${esGestion()
+        ? `<div class="row" style="margin-top:10px"><button class="btn verde grow" data-act="aprobar" data-id="${esc(a.id)}">✅ Aprobar y enviar</button><button class="btn gris grow" data-act="rechazar" data-id="${esc(a.id)}">✖ Rechazar</button></div>`
+        : '<div class="info" style="margin-bottom:0">Esperando que Seguridad Industrial o un Admin la apruebe. Aún no se avisó al personal.</div>'}</div>`;
+  };
+
   const VISTAS = {
     inicio: {
-      titulo: 'Safety Alert: Cerveceria Hondureña',
+      titulo: 'SafetyAlert',
       async html() {
         const [p, rep] = await Promise.all([chequear(), esGestion() ? api('reportesLista', { estado: 'Abierto' }) : null]);
         const alertas = p ? p.alertas : S.alertas;
@@ -340,6 +296,7 @@
             : `<div class="info">🔔 Activa las notificaciones para recibir alertas aunque la app esté cerrada.<br><button class="btn chico" style="margin-top:8px" data-act="push">Activar notificaciones</button></div>`;
         } else if (!S.pushListo) { registrarPush().catch(() => {}); }
         h += `<div class="big2"><button class="btn" data-act="crear" data-t="Emergencia"><span>🚨</span>EMERGENCIA</button><button class="btn naranja" data-act="crear" data-t="Simulacro"><span>📣</span>SIMULACRO</button></div>`;
+        if (S.pendientes.length) h += `<h3 style="margin:18px 0 8px">${esGestion() ? 'Pendientes de aprobación' : 'Mis alertas en aprobación'}</h3>` + S.pendientes.map(tarjetaPendiente).join('');
         h += `<h3 style="margin:18px 0 8px">Alertas activas</h3>` + (alertas.length ? alertas.map(tarjetaAlerta).join('') : '<div class="vacio card">✅ No hay alertas activas</div>');
         if (rep && rep.reportes.length) h += `<div class="card" data-act="irReportes" style="cursor:pointer"><div class="row"><span style="font-size:26px">🧯</span><div class="grow"><h3>${rep.reportes.length} reporte(s) de equipos abiertos</h3><div class="muted small">Toca para revisarlos</div></div>›</div></div>`;
         return h;
@@ -352,13 +309,15 @@
         if (!S.cat) await cargarCat();
         const sim = p.tipo === 'Simulacro';
         return `<form data-form="crear" class="card"><input type="hidden" name="tipo" value="${esc(p.tipo)}">
-          <div class="${sim ? 'info' : 'err'}" style="margin-top:0">${sim ? 'Se enviará un SIMULACRO a todo el personal.' : '⚠️ Se enviará una EMERGENCIA REAL a todo el personal. Úsala solo si es real.'}</div>
+          <div class="${sim ? 'info' : 'err'}" style="margin-top:0">${esGestion()
+            ? (sim ? 'Se enviará un SIMULACRO a todo el personal.' : '⚠️ Se enviará una EMERGENCIA REAL a todo el personal. Úsala solo si es real.')
+            : 'Tu alerta se enviará primero a Seguridad Industrial o a un Admin. <b>El personal será avisado cuando la aprueben.</b>'}</div>
           <label>Tipo de evento</label><select name="subtipo">${opts(SUBTIPOS, (x) => x, (x) => x)}</select>
           <label>Área</label><select name="areaId" id="f-area">${optsAreas('')}</select>
           <label>Subárea</label><select name="subareaId" id="f-sub">${optsSubareas('', '')}</select>
           <label>Mensaje / indicaciones (opcional)</label><textarea name="mensaje" maxlength="500" placeholder="Ej.: Humo en bodega, evacuar por puerta 3"></textarea>
           <div id="msg"></div>
-          <button class="btn full ${sim ? 'naranja' : ''}" style="margin-top:14px">${sim ? '📣 Enviar simulacro' : '🚨 Enviar emergencia'}</button></form>`;
+          <button class="btn full ${sim ? 'naranja' : ''}" style="margin-top:14px">${esGestion() ? (sim ? '📣 Enviar simulacro' : '🚨 Enviar emergencia') : '📨 Enviar para aprobación'}</button></form>`;
       }
     },
 
@@ -368,7 +327,7 @@
         const d = await api('alertasLista');
         if (!d.alertas.length) return '<div class="vacio card">Aún no hay alertas registradas</div>';
         return d.alertas.map((a) => `<div class="card" data-act="verAlerta" data-id="${esc(a.id)}" style="cursor:pointer">
-          <div class="row wrap"><span class="badge ${a.tipo === 'Simulacro' ? 'naranja' : 'rojo'}">${esc(a.tipo)}</span><span class="badge ${a.estado === 'Activa' ? 'verde' : ''}">${esc(a.estado)}</span><span class="muted small grow" style="text-align:right">${esc(fh(a.fecha))}</span></div>
+          <div class="row wrap"><span class="badge ${a.tipo === 'Simulacro' ? 'naranja' : 'rojo'}">${esc(a.tipo)}</span><span class="badge ${a.estado === 'Activa' ? 'verde' : a.estado === 'Pendiente' ? 'amar' : a.estado === 'Rechazada' ? 'rojo' : ''}">${esc(a.estado)}</span><span class="muted small grow" style="text-align:right">${esc(fh(a.fecha))}</span></div>
           <h3 style="margin-top:6px">${esc(a.subtipo)}</h3><div class="muted small">${esc(a.ubicacion || 'Sin ubicación')} · por ${esc(a.creadaPorNombre)}</div></div>`).join('');
       }
     },
@@ -385,6 +344,8 @@
           <div class="card"><h3>Respuestas</h3>
           <div class="progreso"><i style="width:${(r.asisten / tot) * 100}%;background:var(--verde)"></i><i style="width:${(r.fuera / tot) * 100}%;background:#444"></i></div>
           <div class="row wrap small"><span class="badge verde">✅ Asisten: ${r.asisten}</span><span class="badge">🚫 Fuera: ${r.fuera}</span><span class="badge amar">⏳ Sin responder: ${r.pendientes}</span></div></div>`;
+        if (a.estado === 'Rechazada') h += `<div class="err" style="margin-top:0">Alerta rechazada${a.aprobadaPorNombre ? ' por ' + esc(a.aprobadaPorNombre) : ''}. ${a.motivoRechazo ? 'Motivo: ' + esc(a.motivoRechazo) : ''}</div>`;
+        if (d.puedeAprobar) h += `<div class="row" style="margin-bottom:12px"><button class="btn verde grow" data-act="aprobar" data-id="${esc(a.id)}">✅ Aprobar y enviar</button><button class="btn gris grow" data-act="rechazar" data-id="${esc(a.id)}">✖ Rechazar</button></div>`;
         if (a.estado === 'Activa' && !mia) h += `<div class="row" style="margin-bottom:12px"><button class="btn verde grow" data-act="responder" data-id="${esc(a.id)}" data-r="Asiste">✅ Asisto</button><button class="btn gris grow" data-act="responder" data-id="${esc(a.id)}" data-r="FueraDePlanta">🚫 Fuera de planta</button></div>`;
         if (d.respuestas) {
           const orden = { SinRespuesta: 0, FueraDePlanta: 1, Asiste: 2 };
@@ -399,6 +360,7 @@
     equipos: {
       titulo: 'Equipos de emergencia',
       async html() {
+        if (!esGestion()) throw new Error('No tienes acceso a esta sección');
         if (!S.cat) await cargarCat();
         if (!S.equipos) S.equipos = (await api('equipos')).equipos;
         const filtros = [['todos', 'Todos'], ['prob', 'Con problemas'], ['venc', 'Por vencer']].concat(S.cat.tipos.map((t) => ['t:' + t.id, t.nombre]));
@@ -455,7 +417,7 @@
       titulo: 'Gestión',
       async html() {
         const b = (act, ic, t, d) => `<div class="card" data-act="${act}" style="cursor:pointer"><div class="row"><span style="font-size:28px">${ic}</span><div class="grow"><h3>${t}</h3><div class="muted small">${d}</div></div>›</div></div>`;
-        let h = b('irDashboard', '📊', 'Dashboard', 'Gráficas de alertas, respuestas y equipos') + b('irPersonal', '👷', 'Personal en planta', 'Quién está disponible y quién no');
+        let h = b('irPersonal', '👷', 'Personal en planta', 'Quién está disponible y quién no') + b('irDashboard', '📊', 'Dashboard', 'Gráficas de alertas, respuestas y equipos');
         if (esGestion()) h += b('irReportes', '🧯', 'Reportes de equipos', 'Incompletos, con problemas o no disponibles') + b('irUsuarios', '👥', 'Usuarios', 'Crear brigadistas, supervisores y personal de seguridad') + b('irCatalogos', '🏭', 'Unidades y áreas', 'Unidad, departamento, área y subárea') ;
         return h;
       }
@@ -464,59 +426,9 @@
     dashboard: {
       titulo: 'Dashboard', padre: 'gestion',
       async html(p) {
-        const dias = p.dias || 90;
+        const dias = [30, 90, 180, 365].includes(Number(p.dias)) ? Number(p.dias) : 90;
         const d = await api('dashboard', { dias });
-        const k = d.kpi;
-        const pc = (v) => (v === null || v === undefined ? '—' : v + ' %');
-        let h = `<div class="dash-top"><div class="chips">${[30, 90, 180, 365].map((n) => `<button data-act="dashDias" data-d="${n}" class="${dias === n ? 'on' : ''}">${n === 365 ? '1 año' : n + ' días'}</button>`).join('')}</div>
-          <div class="btns"><button class="btn chico gris" data-act="dashActualizar">↻ Actualizar</button><button class="btn chico gris" data-act="pantallaCompleta">⛶ Pantalla completa</button><button class="btn chico gris" data-act="imprimir">🖨 Imprimir</button></div></div>`;
-        h += `<div class="kpis">${kpi(k.alertas, 'Alertas', k.emergencias + ' emergencias · ' + k.simulacros + ' simulacros')}
-          ${kpi(pc(k.tasaRespuesta), 'Respuesta a las alertas', 'Asistencia: ' + pc(k.tasaAsistencia))}
-          ${kpi(fmtSeg(k.medianaRespuestaSeg), 'Tiempo típico de respuesta', 'Emergencias: ' + fmtSeg(k.medianaEmergenciaSeg))}
-          ${kpi(k.enPlanta + ' de ' + d.totalPersonal, 'Personal en planta ahora')}
-          ${kpi(k.equiposConProblema + ' de ' + k.equiposTotal, 'Equipos con problemas')}
-          ${kpi(k.reportesAbiertos, 'Reportes abiertos', k.diasResolucion !== null ? 'Se resuelven en ~' + k.diasResolucion + ' días' : '')}</div>`;
-
-        const leyAlertas = leyenda([{ c: COL.emer, n: 'Emergencias' }, { c: COL.sim, n: 'Simulacros' }]);
-        const hayAlertas = d.meses.length && k.alertas > 0;
-        h += '<div class="dash">';
-        h += grafica('Alertas por mes', hayAlertas ? leyAlertas + columnasMes(d.meses) + tablaDatos(['Mes', 'Emergencias', 'Simulacros'], d.meses.map((m) => [mesTxt(m.mes), m.emergencias, m.simulacros])) : '<div class="vacio">Sin alertas en este periodo</div>', 'full');
-
-        h += grafica('Alertas por tipo de evento', d.porTipoEvento.length
-          ? leyAlertas + barrasH(d.porTipoEvento.map((t) => ({ label: t.subtipo, segs: [{ v: t.emergencias, c: COL.emer, n: 'Emergencias' }, { v: t.simulacros, c: COL.sim, n: 'Simulacros' }] })), { total: true, lw: 160, aria: 'Alertas por tipo de evento' }) + tablaDatos(['Evento', 'Emergencias', 'Simulacros'], d.porTipoEvento.map((t) => [t.subtipo, t.emergencias, t.simulacros]))
-          : '<div class="vacio">Sin alertas en este periodo</div>');
-
-        const leyResp = leyenda([{ c: COL.asiste, n: 'Asisten' }, { c: COL.fuera, n: 'Fuera de planta' }, { c: COL.sin, n: 'Sin responder' }]);
-        h += grafica('Respuestas en las últimas alertas', d.ultimas.length
-          ? leyResp + barrasH(d.ultimas.map((a) => ({ label: (a.tipo === 'Simulacro' ? '📣 ' : '🚨 ') + fCorta(a.fecha) + ' ' + a.subtipo, segs: [{ v: a.asisten, c: COL.asiste, n: 'Asisten' }, { v: a.fuera, c: COL.fuera, n: 'Fuera de planta' }, { v: a.sin, c: COL.sin, n: 'Sin responder' }] })), { max: Math.max(d.totalPersonal, 1), lw: 210, cut: 34, aria: 'Respuestas por alerta' }) + `<div class="muted small">Sobre el personal activo actual (${d.totalPersonal} personas).</div>` + tablaDatos(['Alerta', 'Asisten', 'Fuera', 'Sin responder'], d.ultimas.map((a) => [a.tipo + ' ' + fCorta(a.fecha) + ' ' + a.subtipo, a.asisten, a.fuera, a.sin]))
-          : '<div class="vacio">Sin alertas en este periodo</div>');
-
-        const e = d.equiposEstado;
-        const filasEst = [['Operativo', COL.op], ['Incompleto', COL.inc], ['Con problema', COL.prob], ['No disponible', COL.nodisp]];
-        const valEst = [e.Operativo, e.Incompleto, e.ConProblema, e.NoDisponible];
-        h += grafica('Estado de los equipos', k.equiposTotal
-          ? barrasH(filasEst.map(([n, c], i) => ({ label: n, segs: [{ v: valEst[i], c, n }] })), { total: true, lw: 120, aria: 'Equipos por estado' }) + tablaDatos(['Estado', 'Equipos'], filasEst.map(([n], i) => [n, valEst[i]]))
-          : '<div class="vacio">Aún no hay equipos registrados</div>');
-
-        const v = d.vencimientos;
-        const filasVen = [['Vencidos', COL.prob, v.vencidos], ['Vencen en 30 días', COL.inc, v.hasta30], ['En 31 a 90 días', COL.azul, v.hasta90], ['Más de 90 días', COL.op, v.masDe90]];
-        const hayVen = filasVen.some((f) => f[2] > 0);
-        h += grafica('Vencimientos de equipos', hayVen
-          ? barrasH(filasVen.map(([n, c, x]) => ({ label: n, segs: [{ v: x, c, n }] })), { total: true, lw: 130, aria: 'Vencimientos' }) + tablaDatos(['Plazo', 'Equipos'], filasVen.map(([n, , x]) => [n, x]))
-          : '<div class="vacio">Ningún equipo tiene fecha de vencimiento</div>');
-
-        h += grafica('Equipos por tipo', d.equiposTipo.length
-          ? leyenda([{ c: COL.op, n: 'Operativos' }, { c: COL.prob, n: 'Con problema' }]) + barrasH(d.equiposTipo.map((t) => ({ label: t.tipo, segs: [{ v: t.total - t.conProblema, c: COL.op, n: 'Operativos' }, { v: t.conProblema, c: COL.prob, n: 'Con problema' }] })), { total: true, lw: 210, cut: 34, aria: 'Equipos por tipo' }) + tablaDatos(['Tipo', 'Total', 'Con problema'], d.equiposTipo.map((t) => [t.tipo, t.total, t.conProblema]))
-          : '<div class="vacio">Aún no hay equipos registrados</div>');
-
-        const rp = d.reportesProblema;
-        const filasRep = [['Incompleto', rp.Incompleto], ['Con problema', rp.ConProblema], ['No disponible', rp.NoDisponible]];
-        h += grafica('Reportes de equipos en el periodo', d.reportesRango
-          ? barrasH(filasRep.map(([n, x]) => ({ label: n, segs: [{ v: x, c: COL.azul, n }] })), { total: true, lw: 120, aria: 'Reportes por tipo de problema' }) + tablaDatos(['Problema', 'Reportes'], filasRep)
-          : '<div class="vacio">Sin reportes en este periodo</div>');
-        h += '</div>';
-        h += `<p class="muted small">Actualizado ${esc(fh(d.generado))} · Periodo: últimos ${dias} días · Los porcentajes se calculan sobre el personal activo actual.</p>`;
-        return h;
+        return dashHtml(d);
       }
     },
 
@@ -629,10 +541,102 @@
           <div class="info" style="margin-top:10px">Para que suene aunque el teléfono esté en silencio, sigue la guía de configuración del teléfono (Android: importancia “Urgente” y excepción de No molestar).</div></div>
           <div class="card"><h3>Cambiar contraseña</h3>${claveForm(false).replace('class="card"', '')}</div>
           <button class="btn sec full" data-act="salir">Cerrar sesión</button>
-          <p class="muted small" style="text-align:center">Safety Alert · ${esc(CFG.empresa || '')}</p>`;
+          <p class="muted small" style="text-align:center">SafetyAlert · ${esc(CFG.empresa || '')}</p>`;
       }
     }
   };
+
+  // ---------- dashboard: gráficas SVG propias ----------
+  const COL = { emer: '#b71c1c', sim: '#2a78d6', asiste: '#2e7d32', fuera: '#2a78d6', sin: '#c98500', op: '#2e7d32', inc: '#c98500', prob: '#b71c1c', nodisp: '#6250d6', azul: '#2a78d6' };
+  const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  const trunc = (t, n) => (String(t).length > n ? String(t).slice(0, n - 1) + '…' : String(t));
+  function fmtSeg(s) {
+    if (s === null || s === undefined) return '—';
+    s = Math.round(s);
+    if (s < 60) return s + ' s';
+    const m = Math.floor(s / 60), r = s % 60;
+    if (m < 60) return m + ' min' + (r ? ' ' + r + ' s' : '');
+    return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  }
+  const kpi = (n, t, s) => `<div class="kpi"><div class="n">${esc(n)}</div><div class="t">${esc(t)}</div>${s ? `<div class="s">${esc(s)}</div>` : ''}</div>`;
+  const leyenda = (items) => `<div class="leyenda">${items.map((i) => `<span><i style="background:${i.c}"></i>${esc(i.n)}</span>`).join('')}</div>`;
+  const grafica = (titulo, cuerpo, full) => `<div class="card graf${full ? ' full' : ''}"><h3>${esc(titulo)}</h3>${cuerpo}</div>`;
+  const tablaDatos = (cols, filas) => `<details class="tabla-datos"><summary>Ver datos en tabla</summary><div class="tw"><table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${filas.map((f) => `<tr>${f.map((x) => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
+
+  // filas: [{label, segs:[{v,c,n}]}] · o: {lw, cut, total, pct, aria}
+  function barrasH(filas, o) {
+    const W = 560, Lw = o.lw || 140, Rw = 34, bh = 18, gap = 8, top = 4, rowH = bh + gap;
+    const H = top + filas.length * rowH, aw = W - Lw - Rw;
+    const max = Math.max(1, ...filas.map((f) => f.segs.reduce((a, s) => a + s.v, 0)));
+    let g = '';
+    filas.forEach((f, i) => {
+      const y = top + i * rowH, tot = f.segs.reduce((a, s) => a + s.v, 0);
+      const k = o.pct ? aw / Math.max(tot, 1) : aw / max;
+      g += `<text class="gtxt" x="${Lw - 8}" y="${y + bh / 2 + 4}" text-anchor="end">${esc(trunc(f.label, o.cut || 24))}</text>`;
+      let x = Lw;
+      f.segs.forEach((s) => {
+        if (s.v <= 0) return;
+        const w = s.v * k;
+        g += `<rect x="${x}" y="${y}" width="${Math.max(w, 1)}" height="${bh}" fill="${s.c}" stroke="#fff" stroke-width="2" rx="3"><title>${esc(f.label)} · ${esc(s.n)}: ${s.v}</title></rect>`;
+        if (w > 24) g += `<text x="${x + w / 2}" y="${y + bh / 2 + 4}" text-anchor="middle" style="font:700 12px system-ui,sans-serif;fill:#fff;pointer-events:none">${s.v}</text>`;
+        x += w;
+      });
+      if (o.total) g += `<text class="gmut" x="${(tot ? x : Lw) + 6}" y="${y + bh / 2 + 4}">${tot}</text>`;
+    });
+    return `<svg class="svgg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.aria || '')}">${g}</svg>`;
+  }
+
+  function columnasMes(meses) {
+    const W = 560, H = 190, L = 30, B = 26, T = 14;
+    const max = Math.max(1, ...meses.flatMap((m) => [m.emergencias, m.simulacros]));
+    const top = max <= 5 ? max : Math.ceil(max / 4) * 4, paso = top <= 5 ? 1 : top / 4;
+    const ph = H - T - B, gw = (W - L) / meses.length, bw = Math.min(28, gw / 2 - 4);
+    const yv = (v) => T + ph - (v / top) * ph;
+    let g = '';
+    for (let v = 0; v <= top; v += paso) g += `<line x1="${L}" x2="${W}" y1="${yv(v)}" y2="${yv(v)}" stroke="#e2dcd6" stroke-width="1"/><text class="gmut" x="${L - 6}" y="${yv(v) + 4}" text-anchor="end">${v}</text>`;
+    meses.forEach((m, i) => {
+      const cx = L + gw * i + gw / 2, [a, b] = m.mes.split('-');
+      [[m.emergencias, COL.emer, 'Emergencias', -1], [m.simulacros, COL.sim, 'Simulacros', 1]].forEach(([v, c, n, sg]) => {
+        const x = sg < 0 ? cx - bw - 1 : cx + 1;
+        if (v > 0) g += `<rect x="${x}" y="${yv(v)}" width="${bw}" height="${T + ph - yv(v)}" fill="${c}" rx="3"><title>${MESES[Number(b) - 1]} ${a} · ${n}: ${v}</title></rect><text class="gmut" x="${x + bw / 2}" y="${yv(v) - 4}" text-anchor="middle">${v}</text>`;
+      });
+      g += `<text class="gmut" x="${cx}" y="${H - 8}" text-anchor="middle">${MESES[Number(b) - 1]} ${String(a).slice(2)}</text>`;
+    });
+    return `<svg class="svgg mes" viewBox="0 0 ${W} ${H}" role="img" aria-label="Alertas por mes">${g}</svg>`;
+  }
+
+  function dashHtml(d) {
+    const k = d.kpi, ley2 = leyenda([{ c: COL.emer, n: 'Emergencias' }, { c: COL.sim, n: 'Simulacros' }]);
+    const chip = (n, t) => `<button data-act="dashDias" data-d="${n}" class="${d.dias === n ? 'on' : ''}">${t}</button>`;
+    const fecha = (f) => { const x = new Date(f); return isNaN(x) ? '' : x.toLocaleDateString('es-HN', { day: '2-digit', month: 'short' }); };
+    let h = `<div class="dash-top"><div class="chips">${chip(30, '30 días')}${chip(90, '90 días')}${chip(180, '180 días')}${chip(365, '1 año')}</div>
+      <div class="btns"><button class="btn chico gris" data-act="dashActualizar">↻ Actualizar</button><button class="btn chico gris" data-act="pantallaCompleta">⛶ Pantalla completa</button><button class="btn chico gris" data-act="imprimir">🖨 Imprimir</button></div></div>`;
+    h += `<div class="kpis">${kpi(k.alertas, 'Alertas', k.emergencias + ' emergencias · ' + k.simulacros + ' simulacros')}
+      ${kpi(k.tasaRespuesta + ' %', 'Respuesta a las alertas', 'Asistencia: ' + k.tasaAsistencia + ' %')}
+      ${kpi(fmtSeg(k.medianaRespuestaSeg), 'Tiempo típico de respuesta', 'Emergencias: ' + fmtSeg(k.medianaEmergenciaSeg))}
+      ${kpi(k.enPlanta + ' de ' + d.totalPersonal, 'Personal en planta ahora')}
+      ${kpi(k.equiposConProblema + ' de ' + k.equiposTotal, 'Equipos con problemas')}
+      ${kpi(k.reportesAbiertos, 'Reportes abiertos', k.diasResolucion === null ? '' : 'Se resuelven en ~' + k.diasResolucion + ' días')}</div>`;
+    const sinDatos = '<div class="vacio">Sin datos en este periodo</div>';
+    const pt = d.porTipoEvento, ul = d.ultimas;
+    const filasEst = [['Operativo', COL.op], ['Incompleto', COL.inc], ['Con problema', COL.prob], ['No disponible', COL.nodisp]];
+    const valEst = [d.equiposEstado.Operativo, d.equiposEstado.Incompleto, d.equiposEstado.ConProblema, d.equiposEstado.NoDisponible];
+    const v = d.vencimientos;
+    const filasVen = [['Vencidos', COL.prob, v.vencidos], ['Vencen en 30 días', COL.inc, v.hasta30], ['En 31 a 90 días', COL.azul, v.hasta90], ['Más de 90 días', COL.op, v.masDe90]];
+    const rp = d.reportesProblema;
+    const filasRep = [['Incompleto', rp.Incompleto], ['Con problema', rp.ConProblema], ['No disponible', rp.NoDisponible]];
+    const hayEq = d.kpi.equiposTotal > 0;
+    h += '<div class="dash">';
+    h += grafica('Alertas por mes', k.alertas ? ley2 + columnasMes(d.meses) + tablaDatos(['Mes', 'Emergencias', 'Simulacros'], d.meses.map((m) => [m.mes, m.emergencias, m.simulacros])) : sinDatos, true);
+    h += grafica('Alertas por tipo de evento', pt.length ? ley2 + barrasH(pt.map((t) => ({ label: t.subtipo, segs: [{ v: t.emergencias, c: COL.emer, n: 'Emergencias' }, { v: t.simulacros, c: COL.sim, n: 'Simulacros' }] })), { total: true, lw: 160, aria: 'Alertas por tipo de evento' }) + tablaDatos(['Evento', 'Emergencias', 'Simulacros'], pt.map((t) => [t.subtipo, t.emergencias, t.simulacros])) : sinDatos);
+    h += grafica('Respuestas en las últimas alertas', ul.length ? leyenda([{ c: COL.asiste, n: 'Asisten' }, { c: COL.fuera, n: 'Fuera de planta' }, { c: COL.sin, n: 'Sin responder' }]) + barrasH(ul.map((a) => ({ label: fecha(a.fecha) + ' ' + (a.tipo === 'Simulacro' ? '📣' : '🚨') + ' ' + a.subtipo, segs: [{ v: a.asisten, c: COL.asiste, n: 'Asisten' }, { v: a.fuera, c: COL.fuera, n: 'Fuera de planta' }, { v: a.sin, c: COL.sin, n: 'Sin responder' }] })), { pct: true, lw: 190, cut: 30, aria: 'Respuestas por alerta' }) + `<div class="muted small">Sobre el personal activo actual (${d.totalPersonal} personas).</div>` + tablaDatos(['Fecha', 'Evento', 'Asisten', 'Fuera', 'Sin responder'], ul.map((a) => [fecha(a.fecha), a.subtipo, a.asisten, a.fuera, a.sin])) : sinDatos);
+    h += grafica('Estado de los equipos', hayEq ? barrasH(filasEst.map(([n, c], i) => ({ label: n, segs: [{ v: valEst[i], c, n }] })), { total: true, lw: 120, aria: 'Equipos por estado' }) + tablaDatos(['Estado', 'Equipos'], filasEst.map(([n], i) => [n, valEst[i]])) : '<div class="vacio">Aún no hay equipos registrados</div>');
+    h += grafica('Vencimientos de equipos', hayEq ? barrasH(filasVen.map(([n, c, x]) => ({ label: n, segs: [{ v: x, c, n }] })), { total: true, lw: 130, aria: 'Vencimientos' }) + tablaDatos(['Plazo', 'Equipos'], filasVen.map(([n, , x]) => [n, x])) : '<div class="vacio">Aún no hay equipos registrados</div>');
+    h += grafica('Equipos por tipo', d.equiposTipo.length ? leyenda([{ c: COL.op, n: 'Operativos' }, { c: COL.prob, n: 'Con problema' }]) + barrasH(d.equiposTipo.map((t) => ({ label: t.tipo, segs: [{ v: t.total - t.conProblema, c: COL.op, n: 'Operativos' }, { v: t.conProblema, c: COL.prob, n: 'Con problema' }] })), { total: true, lw: 210, cut: 34, aria: 'Equipos por tipo' }) + tablaDatos(['Tipo', 'Total', 'Con problema'], d.equiposTipo.map((t) => [t.tipo, t.total, t.conProblema])) : '<div class="vacio">Aún no hay equipos registrados</div>');
+    h += grafica('Reportes de equipos en el periodo', (rp.Incompleto + rp.ConProblema + rp.NoDisponible) ? barrasH(filasRep.map(([n, x]) => ({ label: n, segs: [{ v: x, c: COL.azul, n }] })), { total: true, lw: 120, aria: 'Reportes por tipo de problema' }) + tablaDatos(['Problema', 'Reportes'], filasRep) : sinDatos);
+    h += `</div><p class="muted small">Actualizado ${esc(new Date(d.generado).toLocaleString('es-HN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))} · Periodo: últimos ${d.dias} días · Los porcentajes se calculan sobre el personal activo actual.</p>`;
+    return h;
+  }
 
   // ---------- equipos: lista filtrada ----------
   function diasPara(f) { if (!f) return null; return Math.round((new Date(f + 'T12:00:00') - new Date()) / 86400000); }
@@ -671,10 +675,25 @@
     dashActualizar: () => render(),
     imprimir: () => window.print(),
     pantallaCompleta: () => {
-      const el = document.documentElement;
       if (document.fullscreenElement) { document.exitFullscreen(); return; }
-      if (el.requestFullscreen) el.requestFullscreen().catch(() => toast('No se pudo activar la pantalla completa'));
-      else toast('Este navegador no permite pantalla completa. Úsalo en una computadora.');
+      const el = document.documentElement;
+      if (el.requestFullscreen) el.requestFullscreen().catch(() => toast('Tu navegador no permite pantalla completa')); else toast('Tu navegador no permite pantalla completa');
+    },
+    aprobar: async (d, el) => {
+      if (!confirm('¿Aprobar y enviar esta alerta a TODO el personal?')) return;
+      el.disabled = true;
+      try {
+        const r = await api('alertaAprobar', { id: d.id }); const p = r.push || {};
+        toast(p.error ? 'Aprobada, pero falló el aviso push: revisa la configuración' : `Alerta enviada${p.enviados != null ? ' a ' + p.enviados + ' dispositivo(s)' : ''}`);
+        await chequear().catch(() => {}); render();
+      } catch (e) { el.disabled = false; toast(e.message); }
+    },
+    rechazar: async (d, el) => {
+      const motivo = prompt('Motivo del rechazo (se le mostrará a quien la creó):');
+      if (motivo === null) return;
+      el.disabled = true;
+      try { await api('alertaRechazar', { id: d.id, motivo }); toast('Alerta rechazada'); await chequear().catch(() => {}); render(); }
+      catch (e) { el.disabled = false; toast(e.message); }
     },
     irUsuarios: () => { S.stack = [{ view: 'gestion', params: {} }]; S.view = 'usuarios'; S.params = {}; render(); },
     irCatalogos: () => go('catalogos', {}),
@@ -754,10 +773,12 @@
     },
     async crear(f) {
       const tipo = f.tipo.value;
-      if (!confirm(tipo === 'Emergencia' ? '¿Enviar una EMERGENCIA REAL a todo el personal?' : '¿Enviar el SIMULACRO a todo el personal?')) return;
+      const gest = esGestion();
+      if (!confirm(!gest ? '¿Enviar esta alerta a Seguridad Industrial para su aprobación?' : tipo === 'Emergencia' ? '¿Enviar una EMERGENCIA REAL a todo el personal?' : '¿Enviar el SIMULACRO a todo el personal?')) return;
       const r = await api('alertaCrear', { tipo, subtipo: f.subtipo.value, areaId: f.areaId.value, subareaId: f.subareaId.value, mensaje: f.mensaje.value });
       const p = r.push || {};
-      toast(p.error ? 'Alerta creada, pero falló el aviso push: revisa la configuración' : `Alerta enviada${p.enviados != null ? ' a ' + p.enviados + ' dispositivo(s)' : ''}`);
+      if (r.pendiente) toast('📨 Enviada a aprobación. El personal será avisado cuando la aprueben.');
+      else toast(p.error ? 'Alerta creada, pero falló el aviso push: revisa la configuración' : `Alerta enviada${p.enviados != null ? ' a ' + p.enviados + ' dispositivo(s)' : ''}`);
       S.stack = []; S.view = 'inicio'; S.params = {};
       await chequear().catch(() => {}); render();
     },
@@ -800,8 +821,14 @@
     finally { if (btn && btn.isConnected) btn.disabled = false; }
   });
 
-  document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('presenta', !!document.fullscreenElement); });
-  setInterval(() => { if (S.view === 'dashboard' && document.fullscreenElement && document.visibilityState === 'visible') render(); }, 60000);
+  // ---------- pantalla completa del dashboard (para TV): se actualiza sola cada minuto ----------
+  let dashT = null;
+  document.addEventListener('fullscreenchange', () => {
+    const on = !!document.fullscreenElement;
+    document.body.classList.toggle('presenta', on);
+    clearInterval(dashT);
+    if (on) dashT = setInterval(() => { if (S.view === 'dashboard') render(); }, 60000);
+  });
 
   // ---------- arranque ----------
   async function iniciarSesion() {
