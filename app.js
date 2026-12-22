@@ -1,3 +1,4 @@
+
 'use strict';
 /* SafetyAlert - aplicación (sin dependencias, sin compilar) */
 (function () {
@@ -26,7 +27,7 @@
   // ---------- estado ----------
   const S = {
     token: ls.get('sa_token'), perfil: null, cat: null, view: 'inicio', params: {}, stack: [], rt: 0,
-    alertas: [], pendientes: [], pendVistos: new Set(), descartadas: new Set(), overlayId: null, firma: '', equipos: null, fEq: { f: 'todos', q: '' },
+    alertas: [], pendientes: [], pendVistos: new Set(), descartadas: new Set(), overlayId: null, firma: '', equipos: null, fEq: { tipo: '', unidad: '', depto: '', estado: '', q: '' },
     pushListo: false, alertaUrl: new URLSearchParams(location.search).get('alerta')
   };
   const rol = () => (S.perfil ? S.perfil.rol : '');
@@ -205,7 +206,7 @@
     const raiz = RAICES.includes(S.view);
     const pill = S.perfil ? `<span class="pill">${S.perfil.disponiblePlanta ? '🟢 En planta' : '⚪ Fuera'}</span>` : '';
     return `<div class="top">${conBack && !raiz ? '<button class="back" data-act="atras" aria-label="Atrás">‹</button>' : ''}<h1>${esc(titulo)}</h1>${pill}</div>
-      <main id="main"${S.view === 'dashboard' ? ' class="ancha"' : ''}>${main}</main>
+      <main id="main"${S.view === 'dashboard' || S.view === 'informes' ? ' class="ancha"' : ''}>${main}</main>
       <nav class="nav">${tabsDe().map((t) => `<button data-act="tab" data-v="${t.id}" class="${(S.view === t.id || S.padre === t.id) ? 'on' : ''}"><span class="ic">${t.ic}</span>${t.n}</button>`).join('')}</nav>`;
   }
 
@@ -363,12 +364,18 @@
         if (!esGestion()) throw new Error('No tienes acceso a esta sección');
         if (!S.cat) await cargarCat();
         if (!S.equipos) S.equipos = (await api('equipos')).equipos;
-        const filtros = [['todos', 'Todos'], ['prob', 'Con problemas'], ['venc', 'Por vencer']].concat(S.cat.tipos.map((t) => ['t:' + t.id, t.nombre]));
         return `${esGestion() ? '<button class="btn full" data-act="nuevoEquipo" style="margin-bottom:12px">＋ Nuevo equipo</button>' : ''}
           <input id="q" type="search" placeholder="Buscar por código o ubicación" value="${esc(S.fEq.q)}" style="margin-bottom:10px">
-          <div class="chips">${filtros.map(([k, n]) => `<button data-act="filtroEq" data-k="${esc(k)}" class="${S.fEq.f === k ? 'on' : ''}">${esc(n)}</button>`).join('')}</div>
+          <div class="eq-filtros">
+            <div><label for="fe-tipo">Equipo de emergencia</label><select id="fe-tipo">${opts(S.cat.tipos, (t) => t.id, (t) => t.nombre, S.fEq.tipo, 'Todos')}</select></div>
+            <div><label for="fe-estado">Estado</label><select id="fe-estado">${opts([['Operativo', 'Operativo'], ['Incompleto', 'Incompleto'], ['ConProblema', 'Con problema'], ['NoDisponible', 'No disponible'], ['venc', 'Vencido / por vencer']], (x) => x[0], (x) => x[1], S.fEq.estado, 'Todos')}</select></div>
+            <div><label for="fe-unidad">Unidad</label><select id="fe-unidad">${opts(activos(S.cat.unidades), (u) => u.id, (u) => u.nombre, S.fEq.unidad, 'Todas')}</select></div>
+            <div><label for="fe-depto">Departamento</label><select id="fe-depto">${optsDeptosEq()}</select></div>
+          </div>
+          <div class="muted small" id="eq-cuenta" style="margin-bottom:8px"></div>
           <div id="lista-eq">${listaEquipos()}</div>`;
-      }
+      },
+      despues() { const l = $('#lista-eq'); if (l) l.innerHTML = listaEquipos(); }
     },
 
     reporteForm: {
@@ -418,9 +425,35 @@
       async html() {
         const b = (act, ic, t, d) => `<div class="card" data-act="${act}" style="cursor:pointer"><div class="row"><span style="font-size:28px">${ic}</span><div class="grow"><h3>${t}</h3><div class="muted small">${d}</div></div>›</div></div>`;
         let h = b('irPersonal', '👷', 'Personal en planta', 'Quién está disponible y quién no') + b('irDashboard', '📊', 'Dashboard', 'Gráficas de alertas, respuestas y equipos');
-        if (esGestion()) h += b('irReportes', '🧯', 'Reportes de equipos', 'Incompletos, con problemas o no disponibles') + b('irUsuarios', '👥', 'Usuarios', 'Crear brigadistas, supervisores y personal de seguridad') + b('irCatalogos', '🏭', 'Unidades y áreas', 'Unidad, departamento, área y subárea') ;
+        if (esGestion()) h += b('irReportes', '🧯', 'Reportes de equipos', 'Incompletos, con problemas o no disponibles') + b('irInformes', '📄', 'Informes', 'Imprimir o guardar en PDF: equipos, reportes y alertas') + b('irUsuarios', '👥', 'Usuarios', 'Crear brigadistas, supervisores y personal de seguridad') + b('irCatalogos', '🏭', 'Unidades y áreas', 'Unidad, departamento, área y subárea') ;
         return h;
       }
+    },
+
+    informes: {
+      titulo: 'Informes', padre: 'gestion',
+      async html() {
+        if (!esGestion()) throw new Error('No tienes acceso a esta sección');
+        if (!S.cat) await cargarCat();
+        const hoy = isoDia(0), hace = isoDia(-30);
+        const chk = S.cat.tipos.map((t) => `<label style="font-weight:400;display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" name="tipo" value="${esc(t.id)}" checked style="width:22px;height:22px">${esc(t.nombre)}</label>`).join('');
+        const per = `<div class="row"><div class="grow"><label>Desde</label><input name="desde" type="date" value="${hace}"></div><div class="grow"><label>Hasta</label><input name="hasta" type="date" value="${hoy}"></div></div>`;
+        return `<form data-form="informe" class="card informe-form noprint">
+          <label style="margin-top:0">¿Qué informe necesitas?</label>
+          <select name="informe" id="inf-tipo"><option value="inventario">Inventario y estado de equipos de emergencia</option><option value="reportes">Reportes de equipos (incompletos, con problema, no disponibles)</option><option value="alertas">Alertas y simulacros realizados</option></select>
+          <div data-para="inventario reportes"><label>Tipo de equipo de emergencia</label>${chk}</div>
+          <div data-para="inventario"><label>Estado</label><select name="estado"><option value="">Todos</option><option value="Operativo">Operativo</option><option value="Incompleto">Incompleto</option><option value="ConProblema">Con problema</option><option value="NoDisponible">No disponible</option></select>
+            <label>Vencimiento</label><select name="venc"><option value="">Todos</option><option value="vencidos">Solo vencidos</option><option value="30">Vencidos o que vencen en 30 días</option><option value="90">Vencidos o que vencen en 90 días</option></select>
+            <label>Área</label><select name="areaId">${opts(activos(S.cat.areas), (a) => a.id, (a) => rutaArea(a.id), '', 'Todas las áreas')}</select>
+            <label style="display:flex;gap:8px;align-items:center;font-weight:400"><input type="checkbox" name="inactivos" style="width:22px;height:22px">Incluir equipos inactivos</label>
+            <label style="display:flex;gap:8px;align-items:center;font-weight:400"><input type="checkbox" name="inspeccion" style="width:22px;height:22px">Formato de inspección (casillas para llenar a mano)</label></div>
+          <div data-para="reportes alertas">${per}</div>
+          <div data-para="reportes"><label>Estado del reporte</label><select name="estadoRep"><option value="">Todos</option><option value="Abierto">Abiertos</option><option value="Resuelto">Resueltos</option></select></div>
+          <div data-para="alertas"><label>Tipo de alerta</label><select name="tipoAlerta"><option value="">Emergencias y simulacros</option><option value="Emergencia">Solo emergencias</option><option value="Simulacro">Solo simulacros</option></select></div>
+          <div id="msg"></div><button class="btn full" style="margin-top:14px">Generar informe</button></form>
+          <div id="informe-out"></div>`;
+      },
+      despues() { aplicaCamposInforme(); }
     },
 
     dashboard: {
@@ -546,6 +579,74 @@
     }
   };
 
+  // ---------- informes imprimibles ----------
+  const isoDia = (off) => { const x = new Date(); x.setDate(x.getDate() + off); return new Date(x.getTime() - x.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+  function aplicaCamposInforme() {
+    const k = ($('#inf-tipo') || {}).value; if (!k) return;
+    document.querySelectorAll('.informe-form [data-para]').forEach((el) => { el.classList.toggle('hide', !el.dataset.para.split(' ').includes(k)); });
+  }
+  const thead = (cols) => `<thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>`;
+  const tabla = (cols, filas) => `<div class="inf-scroll"><table class="inf-tabla">${thead(cols)}<tbody>${filas.map((f) => `<tr>${f.map((x) => `<td>${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const resumen = (items) => `<div class="inf-res">${items.map(([n, v]) => `<span><b>${esc(v)}</b> ${esc(n)}</span>`).join('')}</div>`;
+  function informeMarco(titulo, filtros, cuerpo) {
+    const ahora = new Date().toLocaleString('es-HN', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return `<div class="row noprint" style="margin-bottom:10px"><button class="btn grow" data-act="imprimir">🖨 Imprimir / Guardar en PDF</button></div>
+      <style>@page{size:landscape;margin:10mm}@media print{.top{display:none!important}}</style>
+      <div class="informe"><div class="inf-cab"><img src="icons/icon-192.png" alt=""><div class="grow"><h2>${esc(titulo)}</h2><div class="inf-meta">${esc(CFG.empresa || '')}</div></div>
+        <div class="inf-meta" style="text-align:right">Generado: ${esc(ahora)}<br>Por: ${esc(S.perfil.nombre)} (${esc(ROL_TXT[rol()])})</div></div>
+        <div class="inf-meta"><b>Filtros:</b> ${esc(filtros.filter(Boolean).join(' · '))}</div>
+        ${cuerpo}
+        <div class="inf-firmas"><div>Elaborado por</div><div>Revisado por</div><div>Fecha</div></div>
+        <div class="inf-pie">SafetyAlert · Informe generado automáticamente</div></div>`;
+  }
+  const nomTipos = (ids) => (ids.length === S.cat.tipos.length ? 'Todos los tipos de equipo' : S.cat.tipos.filter((t) => ids.includes(t.id)).map((t) => t.nombre).join(', '));
+  const estTxt = (e) => PROB_TXT[e] || e;
+  const fechaCorta = (d) => fh(d);
+  const segTxt = (s) => { if (s === null || s === undefined) return '—'; s = Math.round(s); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min ' + (s % 60) + ' s'; };
+
+  async function generarInforme(f) {
+    const kind = f.informe.value, out = $('#informe-out');
+    const tipos = Array.from(f.querySelectorAll('input[name=tipo]:checked')).map((x) => x.value);
+    if (kind !== 'alertas' && !tipos.length) throw new Error('Marca al menos un tipo de equipo');
+    if (kind !== 'inventario' && f.desde.value && f.hasta.value && f.desde.value > f.hasta.value) throw new Error('La fecha "Desde" no puede ser posterior a "Hasta"');
+    const periodo = `Del ${fd(f.desde.value)} al ${fd(f.hasta.value)}`;
+    if (kind === 'inventario') {
+      S.equipos = (await api('equipos')).equipos;
+      const subs = idx(S.cat.subareas);
+      let l = S.equipos.filter((e) => tipos.includes(e.tipoId));
+      if (!f.inactivos.checked) l = l.filter((e) => e.activo);
+      if (f.estado.value) l = l.filter((e) => e.estado === f.estado.value);
+      if (f.areaId.value) l = l.filter((e) => (subs[e.subareaId] || {}).areaId === f.areaId.value);
+      if (f.venc.value) { const lim = f.venc.value === 'vencidos' ? -1 : Number(f.venc.value); l = l.filter((e) => { const d = diasPara(e.fechaVencimiento); return d !== null && d <= (lim === -1 ? -1 : lim); }); }
+      l.sort((a, b) => a.tipo.localeCompare(b.tipo) || a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
+      const insp = f.inspeccion.checked;
+      const cols = ['Tipo', 'Código', 'Ubicación', 'Estado', 'Capacidad / clase', 'Última recarga', 'Vencimiento', 'Última inspección'].concat(insp ? ['OK', 'Observaciones'] : ['Observaciones']);
+      const filas = l.map((e) => {
+        const d = diasPara(e.fechaVencimiento);
+        const venc = e.fechaVencimiento ? esc(fd(e.fechaVencimiento)) + (d < 0 ? ' <b>(VENCIDO)</b>' : d <= 30 ? ` <b>(${d} d)</b>` : '') : '—';
+        return [esc(e.tipo), `<b>${esc(e.codigo)}</b>`, esc(e.ubicacion || '—'), esc(estTxt(e.estado)) + (e.activo ? '' : ' (inactivo)'), esc([e.capacidad, e.claseAgente].filter(Boolean).join(' · ') || '—'), esc(fd(e.fechaRecarga) || '—'), venc, esc(fd(e.ultimaInspeccion) || '—')].concat(insp ? ['☐', '<div style="min-width:140px;height:22px"></div>'] : [esc(e.observaciones || '')]);
+      });
+      const porTipo = {}; l.forEach((e) => { porTipo[e.tipo] = (porTipo[e.tipo] || 0) + 1; });
+      const sinOp = l.filter((e) => e.estado !== 'Operativo').length, venc = l.filter((e) => { const d = diasPara(e.fechaVencimiento); return d !== null && d < 0; }).length;
+      const filtros = [nomTipos(tipos), f.estado.value ? 'Estado: ' + estTxt(f.estado.value) : '', f.venc.value ? 'Vencimiento: ' + f.venc.selectedOptions[0].textContent : '', f.areaId.value ? 'Área: ' + rutaArea(f.areaId.value) : ''];
+      out.innerHTML = informeMarco('Inventario y estado de equipos de emergencia', filtros, resumen([['equipos', l.length], ['no operativos', sinOp], ['vencidos', venc]].concat(Object.keys(porTipo).map((k) => [k, porTipo[k]]))) + (l.length ? tabla(cols, filas) : '<div class="vacio">No hay equipos con esos filtros</div>'));
+    } else if (kind === 'reportes') {
+      const r = await api('reportesLista', { estado: f.estadoRep.value || undefined, desde: f.desde.value, hasta: f.hasta.value, informe: true });
+      const l = r.reportes.filter((x) => tipos.includes(x.tipoId));
+      const filas = l.map((x) => [esc(fechaCorta(x.fecha)), `<b>${esc(x.codigo)}</b><br>${esc(x.tipo)}`, esc(x.ubicacion || '—'), esc(estTxt(x.problema)), esc(x.detalle).replace(/\n/g, '<br>'), esc(x.reportadoPorNombre), esc(x.estado) + (x.estado === 'Resuelto' ? `<br>${esc(x.resueltoPorNombre)}<br>${esc(fechaCorta(x.resueltoEn))}` : '')]);
+      const ab = l.filter((x) => x.estado === 'Abierto').length;
+      const porProb = {}; l.forEach((x) => { porProb[estTxt(x.problema)] = (porProb[estTxt(x.problema)] || 0) + 1; });
+      out.innerHTML = informeMarco('Reportes de equipos de emergencia', [nomTipos(tipos), periodo, f.estadoRep.value ? 'Estado: ' + f.estadoRep.value : ''], resumen([['reportes', l.length], ['abiertos', ab], ['resueltos', l.length - ab]].concat(Object.keys(porProb).map((k) => [k, porProb[k]]))) + (l.length ? tabla(['Fecha', 'Equipo', 'Ubicación', 'Problema', 'Detalle', 'Reportó', 'Estado'], filas) : '<div class="vacio">No hay reportes con esos filtros</div>'));
+    } else {
+      const r = await api('informeAlertas', { desde: f.desde.value, hasta: f.hasta.value, tipo: f.tipoAlerta.value || undefined });
+      const l = r.alertas;
+      const filas = l.map((a) => [esc(fechaCorta(a.fecha)), esc(a.tipo), `<b>${esc(a.subtipo)}</b>`, esc(a.ubicacion || '—'), esc(a.creadaPorNombre), esc(a.estado), a.asisten, a.fuera, a.sin, esc(segTxt(a.medianaSeg))]);
+      const em = l.filter((a) => a.tipo === 'Emergencia').length;
+      out.innerHTML = informeMarco('Alertas y simulacros', [periodo, f.tipoAlerta.value ? f.tipoAlerta.selectedOptions[0].textContent : 'Emergencias y simulacros'], resumen([['alertas', l.length], ['emergencias', em], ['simulacros', l.length - em], ['personal activo', r.totalPersonal]]) + (l.length ? tabla(['Fecha', 'Tipo', 'Evento', 'Ubicación', 'Creada por', 'Estado', 'Asisten', 'Fuera de planta', 'Sin responder', 'Tiempo típico de respuesta'], filas) + '<div class="inf-pie">«Sin responder» se calcula sobre el personal activo actual.</div>' : '<div class="vacio">No hay alertas en ese periodo</div>'));
+    }
+    out.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   // ---------- dashboard: gráficas SVG propias ----------
   const COL = { emer: '#b71c1c', sim: '#2a78d6', asiste: '#2e7d32', fuera: '#2a78d6', sin: '#c98500', op: '#2e7d32', inc: '#c98500', prob: '#b71c1c', nodisp: '#6250d6', azul: '#2a78d6' };
   const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -640,13 +741,22 @@
 
   // ---------- equipos: lista filtrada ----------
   function diasPara(f) { if (!f) return null; return Math.round((new Date(f + 'T12:00:00') - new Date()) / 86400000); }
+  function optsDeptosEq() {
+    const l = activos(S.cat.deptos).filter((d) => !S.fEq.unidad || d.unidadId === S.fEq.unidad);
+    return opts(l, (d) => d.id, (d) => (S.fEq.unidad ? d.nombre : rutaDepto(d.id)), S.fEq.depto, 'Todos');
+  }
   function listaEquipos() {
-    const q = S.fEq.q.trim().toLowerCase(); const f = S.fEq.f;
+    const q = S.fEq.q.trim().toLowerCase(); const F = S.fEq;
     let l = (S.equipos || []).filter((e) => e.activo || esGestion());
-    if (f === 'prob') l = l.filter((e) => e.estado !== 'Operativo');
-    else if (f === 'venc') l = l.filter((e) => { const d = diasPara(e.fechaVencimiento); return d !== null && d <= 30; });
-    else if (f.startsWith('t:')) l = l.filter((e) => e.tipoId === f.slice(2));
+    if (F.tipo) l = l.filter((e) => e.tipoId === F.tipo);
+    if (F.estado === 'venc') l = l.filter((e) => { const d = diasPara(e.fechaVencimiento); return d !== null && d <= 30; });
+    else if (F.estado) l = l.filter((e) => e.estado === F.estado);
+    if (F.unidad || F.depto) {
+      const subs = idx(S.cat.subareas), areas = idx(S.cat.areas), deps = idx(S.cat.deptos);
+      l = l.filter((e) => { const sa = subs[e.subareaId], ar = sa && areas[sa.areaId], dp = ar && deps[ar.deptoId]; if (!dp) return false; return (!F.depto || dp.id === F.depto) && (!F.unidad || dp.unidadId === F.unidad); });
+    }
     if (q) l = l.filter((e) => (e.codigo + ' ' + e.ubicacion + ' ' + e.tipo).toLowerCase().includes(q));
+    const cuenta = $('#eq-cuenta'); if (cuenta) cuenta.textContent = l.length + (l.length === 1 ? ' equipo' : ' equipos');
     if (!l.length) return '<div class="vacio card">No hay equipos con ese filtro</div>';
     return l.map((e) => {
       const d = diasPara(e.fechaVencimiento);
@@ -671,6 +781,7 @@
     irReportes: () => go('reportes', {}),
     irPersonal: () => go('personal', {}),
     irDashboard: () => go('dashboard', { dias: 90 }),
+    irInformes: () => go('informes', {}),
     dashDias: (d) => go('dashboard', { dias: Number(d.d) }, true),
     dashActualizar: () => render(),
     imprimir: () => window.print(),
@@ -714,7 +825,6 @@
       if (!confirm('¿Cerrar esta alerta? Se considerará terminada la emergencia.')) return;
       try { await api('alertaCerrar', { id: d.id }); toast('Alerta cerrada'); await chequear().catch(() => {}); render(); } catch (e) { toast(e.message); }
     },
-    filtroEq: (d) => { S.fEq.f = d.k; render(); },
     nuevoEquipo: () => go('equipoForm', {}),
     editarEquipo: (d) => go('equipoForm', { id: d.id }),
     reportar: (d) => go('reporteForm', { equipoId: d.id }),
@@ -747,6 +857,18 @@
 
   document.addEventListener('change', async (e) => {
     const t = e.target;
+    if (t.id === 'inf-tipo') aplicaCamposInforme();
+    if (['fe-tipo', 'fe-estado', 'fe-unidad', 'fe-depto'].includes(t.id)) {
+      const F = S.fEq;
+      if (t.id === 'fe-tipo') F.tipo = t.value;
+      if (t.id === 'fe-estado') F.estado = t.value;
+      if (t.id === 'fe-unidad') { F.unidad = t.value; F.depto = ''; const dsel = $('#fe-depto'); if (dsel) dsel.innerHTML = optsDeptosEq(); }
+      if (t.id === 'fe-depto') {
+        F.depto = t.value;
+        if (t.value && !F.unidad) { const dp = idx(S.cat.deptos)[t.value]; if (dp) { F.unidad = dp.unidadId; const us = $('#fe-unidad'); if (us) us.value = F.unidad; t.innerHTML = optsDeptosEq(); } }
+      }
+      const l = $('#lista-eq'); if (l) l.innerHTML = listaEquipos();
+    }
     if (t.id === 'f-area') { const s = $('#f-sub'); if (s) s.innerHTML = optsSubareas(t.value, ''); }
     if (t.dataset && t.dataset.chg === 'disp') {
       try { await api('setDisponible', { disponible: t.checked }); S.perfil.disponiblePlanta = t.checked; toast(t.checked ? '🟢 Disponible en planta' : '⚪ Fuera de planta'); render(); }
@@ -801,6 +923,7 @@
       if (r.claveTemporal) go('claveResultado', { nombre: u.nombre, usuario: u.usuario.toLowerCase(), clave: r.claveTemporal }, true);
       else { toast('Usuario guardado ✔'); atras(); }
     },
+    async informe(f) { await generarInforme(f); },
     async catalogo(f) {
       await api('catalogoGuardar', { tabla: f.tabla.value, id: f.id.value || undefined, nombre: f.nombre.value, padreId: f.padreId ? f.padreId.value : undefined, activo: f.activo ? f.activo.checked : undefined });
       await cargarCat(); toast('Guardado ✔'); atras();
