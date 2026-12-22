@@ -122,3 +122,31 @@ main.ancha{max-width:1180px}
   .dash{grid-template-columns:1fr 1fr}
   .top{position:static}
 }
+
+/* Informes imprimibles */
+.informe{background:#fff;border:1px solid var(--borde);border-radius:14px;padding:16px;margin-bottom:12px}
+.inf-cab{display:flex;gap:12px;align-items:center;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:10px}
+.inf-cab img{width:48px;height:48px;border-radius:8px}
+.inf-cab h2{margin:0;font-size:20px}
+.inf-meta{font-size:12px;color:#444}
+.inf-res{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.inf-res span{border:1px solid #bbb;border-radius:8px;padding:4px 10px;font-size:13px}
+.inf-scroll{overflow-x:auto}
+.inf-tabla{width:100%;border-collapse:collapse;font-size:12px}
+.inf-tabla th{background:#eee;text-align:left;border:1px solid #999;padding:5px 6px}
+.inf-tabla td{border:1px solid #bbb;padding:5px 6px;vertical-align:top}
+.inf-tabla tr{break-inside:avoid}
+.inf-firmas{display:flex;gap:30px;margin-top:40px}
+.inf-firmas div{flex:1;border-top:1px solid #000;padding-top:4px;font-size:12px;text-align:center}
+.inf-pie{font-size:11px;color:#666;margin-top:12px}
+@media print{
+  .noprint{display:none!important}
+  .informe{border:0;padding:0}
+  .inf-scroll{overflow:visible}
+  .inf-tabla thead{display:table-header-group}
+}
+
+/* Filtros de equipos */
+.eq-filtros{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;margin-bottom:10px}
+.eq-filtros label{margin:0 0 3px;font-size:12px;color:var(--gris)}
+.eq-filtros select{padding:10px}
